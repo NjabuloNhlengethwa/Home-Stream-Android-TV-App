@@ -467,49 +467,59 @@ async function openDetails(item) {
   const body = $('#modal-body');
   modal.hidden = false;
   body.innerHTML = '<div class="skeleton" style="height:220px;width:100%"></div>';
+  $('#modal-close').focus();
 
   const id = item.imdb_id || item.tmdb_id;
-  if (!id) { body.innerHTML = '<div class="empty">No ID available.</div>'; return; }
+  if (!id) {
+    body.innerHTML = '<div class="empty">No ID available for this title.</div>';
+    return;
+  }
+
+  const isMovie = item.kind === 'movie' ||
+    (item.embed_url && String(item.embed_url).includes('/movie/'));
 
   try {
-    const isMovie = item.kind === 'movie' || (item.embed_url && item.embed_url.includes('/movie/'));
     const info = isMovie
       ? await fetchJSON(API_INFO_MOVIE(id))
       : await fetchJSON(API_INFO_TV(id));
 
-    const title = info.title || item.title || 'Untitled';
-    const poster = info.poster || item.poster;
-    const rating = info.imdb_rating ? `★ ${info.imdb_rating}` : '';
-    const quality = info.quality || item.quality || '';
+    const title = info.title || item.title || item.show_title || 'Untitled';
+    const poster = info.poster || item.poster || '';
+    const meta = [info.year, info.imdb_rating ? '\u2605 ' + info.imdb_rating : '', info.quality]
+      .filter(Boolean).join(' \u00b7 ');
+
+    const posterHtml = poster
+      ? `<img class="modal-poster" src="${poster}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'modal-poster card-poster'}))" />`
+      : `<div class="modal-poster card-poster"></div>`;
 
     if (isMovie) {
       body.innerHTML = `
-        ${poster ? `<img class="modal-poster" src="${poster}" alt="" />` : '<div class="modal-poster card-poster"></div>'}
+        ${posterHtml}
         <div class="modal-info">
           <h3>${escapeHtml(title)}</h3>
-          <p>${[info.year, rating, quality].filter(Boolean).join(' · ')}</p>
-          <p>IMDB: ${info.imdb_id || '—'} · TMDB: ${info.tmdb_id || '—'}</p>
+          <p>${escapeHtml(meta || 'Movie')}</p>
+          <p>IMDB: ${escapeHtml(info.imdb_id || '—')} · TMDB: ${escapeHtml(info.tmdb_id || '—')}</p>
           <button class="btn btn-primary" id="modal-play" tabindex="0">▶ Play Movie</button>
-        </div>
-      `;
+        </div>`;
       $('#modal-play').onclick = () => { modal.hidden = true; openMovie({ ...item, ...info }); };
     } else {
       const seasons = (info.seasons || []).slice().sort((a, b) => a.season - b.season);
-      const seasonButtons = seasons.map(s =>
-        `<button class="season-btn" data-season="${s.season}" tabindex="0">S${s.season} · ${s.episodes} eps · ${s.quality}</button>`
-      ).join('');
+      const seasonButtons = seasons.length
+        ? seasons.map(s =>
+            `<button class="season-btn" data-season="${s.season}" tabindex="0">S${s.season} · ${s.episodes} eps</button>`
+          ).join('')
+        : '<div class="empty">No seasons listed. Use the picker in the player.</div>';
       body.innerHTML = `
-        ${poster ? `<img class="modal-poster" src="${poster}" alt="" />` : '<div class="modal-poster card-poster"></div>'}
+        ${posterHtml}
         <div class="modal-info">
           <h3>${escapeHtml(title)}</h3>
-          <p>${[info.year, rating, quality].filter(Boolean).join(' · ')}</p>
-          <p>${info.total_episodes || '?'} episodes · IMDB: ${info.imdb_id || '—'}</p>
+          <p>${escapeHtml(meta || 'TV Show')}</p>
+          <p>${info.total_episodes || '?'} episodes · IMDB: ${escapeHtml(info.imdb_id || '—')}</p>
           <button class="btn btn-primary" id="modal-play" tabindex="0">▶ Open Show Picker</button>
           <div class="season-row" id="season-row">${seasonButtons}</div>
-        </div>
-      `;
+        </div>`;
       $('#modal-play').onclick = () => { modal.hidden = true; openTVShow({ ...item, ...info }); };
-      $('#season-row').querySelectorAll('.season-btn').forEach(b => {
+      $$('#season-row .season-btn').forEach(b => {
         b.onclick = () => {
           modal.hidden = true;
           openTVShow({ ...item, ...info, season: parseInt(b.dataset.season, 10), episode: 1 });
@@ -517,7 +527,17 @@ async function openDetails(item) {
       });
     }
   } catch (e) {
-    body.innerHTML = `<div class="empty">${escapeHtml(e.message)}</div>`;
+    body.innerHTML = `
+      <div class="modal-info">
+        <h3>${escapeHtml(item.title || item.show_title || 'Details')}</h3>
+        <p>Couldn't load details: ${escapeHtml(e.message || 'unknown error')}</p>
+        <button class="btn btn-primary" id="modal-play" tabindex="0">▶ Try to play anyway</button>
+      </div>`;
+    $('#modal-play').onclick = () => {
+      modal.hidden = true;
+      if (isMovie) openMovie(item);
+      else openTVShow(item);
+    };
   }
 }
 
@@ -802,6 +822,14 @@ function boot() {
 
 /* ---------- Keyboard / D-pad navigation ---------- */
 function onKey(e) {
+  // Modal takes priority over everything
+  if (!$('#modal').hidden) {
+    if (e.key === 'Escape' || e.key === 'Backspace') {
+      e.preventDefault();
+      $('#modal').hidden = true;
+      return;
+    }
+  }
   // Only handle navigation in non-player views; player is inside iframe
   if (e.key === 'Escape' || e.key === 'Backspace' && state.view === 'player') {
     if (state.view === 'player') {
