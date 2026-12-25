@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0e14" />
+  <title>Home Stream</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Sidebar -->
+    <nav id="rail" aria-label="Main navigation">
+      <div class="rail-brand">
+        <div class="rail-logo">HS</div>
+        <span class="rail-name">Home Stream</span>
+      </div>
+      <button class="rail-item" data-view="home" tabindex="0">
+        <span class="rail-ico">⌂</span><span>Home</span>
+      </button>
+      <button class="rail-item" data-view="movies" tabindex="0">
+        <span class="rail-ico">▶</span><span>Movies</span>
+      </button>
+      <button class="rail-item" data-view="tv" tabindex="0">
+        <span class="rail-ico">▣</span><span>TV Shows</span>
+      </button>
+      <button class="rail-item" data-view="latest" tabindex="0">
+        <span class="rail-ico">✦</span><span>Latest</span>
+      </button>
+      <button class="rail-item" data-view="search" tabindex="0">
+        <span class="rail-ico">⌕</span><span>Search</span>
+      </button>
+      <button class="rail-item" data-view="settings" tabindex="0">
+        <span class="rail-ico">⚙</span><span>Settings</span>
+      </button>
+    </nav>
+
+    <!-- Main -->
+    <main id="main">
+      <!-- HOME -->
+      <section id="view-home" class="view active">
+        <div id="hero" class="hero">
+          <div class="hero-backdrop"></div>
+          <div class="hero-content">
+            <div class="hero-badge" id="hero-badge">Latest</div>
+            <h1 id="hero-title">Loading…</h1>
+            <div class="hero-meta" id="hero-meta"></div>
+            <div class="hero-actions">
+              <button class="btn btn-primary" id="hero-play" tabindex="0">▶ Play</button>
+              <button class="btn btn-ghost" id="hero-info" tabindex="0">Details</button>
+            </div>
+          </div>
+          <div class="hero-dots" id="hero-dots"></div>
+        </div>
+        <div id="rows" class="rows"></div>
+      </section>
+
+      <!-- MOVIES -->
+      <section id="view-movies" class="view">
+        <header class="view-head">
+          <h2>Movies</h2>
+          <div class="view-sub" id="movies-count"></div>
+        </header>
+        <div id="movies-grid" class="grid"></div>
+        <div id="movies-sentinel" class="sentinel"></div>
+      </section>
+
+      <!-- TV -->
+      <section id="view-tv" class="view">
+        <header class="view-head">
+          <h2>TV Shows</h2>
+          <div class="view-sub" id="tv-count"></div>
+        </header>
+        <div id="tv-grid" class="grid"></div>
+        <div id="tv-sentinel" class="sentinel"></div>
+      </section>
+
+      <!-- LATEST (infinite feed) -->
+      <section id="view-latest" class="view">
+        <header class="view-head">
+          <h2>Latest Added</h2>
+          <div class="tabs" id="latest-tabs">
+            <button class="tab active" data-kind="movies" tabindex="0">Movies</button>
+            <button class="tab" data-kind="tvshows" tabindex="0">Shows</button>
+            <button class="tab" data-kind="episodes" tabindex="0">Episodes</button>
+          </div>
+        </header>
+        <div id="latest-feed" class="feed"></div>
+        <div id="latest-sentinel" class="sentinel"></div>
+      </section>
+
+      <!-- SEARCH -->
+      <section id="view-search" class="view">
+        <header class="view-head">
+          <h2>Search</h2>
+        </header>
+        <div class="search-wrap">
+          <input id="search-input" class="search-input" type="search"
+                 placeholder="Search movies and shows…" tabindex="0" />
+          <button class="btn btn-ghost" id="search-id-btn" tabindex="0">Open by ID</button>
+        </div>
+        <div id="search-results" class="grid"></div>
+        <div id="search-empty" class="empty" hidden>No results. Try a different title.</div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section id="view-settings" class="view">
+        <header class="view-head"><h2>Settings</h2></header>
+        <div class="settings">
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Accent colour</div>
+              <div class="setting-hint">Used for focus rings, badges and buttons.</div>
+            </div>
+            <div class="swatches" id="swatches"></div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Glass effect</div>
+              <div class="setting-hint" id="glass-hint">0 = solid · 100 = fully frosted</div>
+            </div>
+            <div class="slider-wrap">
+              <input id="glass-slider" type="range" min="0" max="100" value="70" tabindex="0" />
+              <span id="glass-val" class="slider-val">70</span>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Continue Watching</div>
+              <div class="setting-hint">Remove all saved progress.</div>
+            </div>
+            <button class="btn btn-ghost" id="clear-progress" tabindex="0">Clear</button>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">App info</div>
+              <div class="setting-hint">Home Stream 1.0.0 · Powered by VidSrc</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PLAYER -->
+      <section id="view-player" class="view player-view">
+        <header class="player-head">
+          <button class="btn btn-ghost" id="player-back" tabindex="0">← Back</button>
+          <div class="player-title" id="player-title"></div>
+          <div class="player-badges">
+            <span class="badge" id="player-quality"></span>
+            <button class="btn btn-ghost" id="player-fs" tabindex="0">⛶ Fullscreen</button>
+          </div>
+        </header>
+        <div class="player-stage" id="player-stage">
+          <iframe id="player-frame" allowfullscreen allow="autoplay; fullscreen"></iframe>
+        </div>
+        <div class="player-episodes" id="player-episodes" hidden></div>
+      </section>
+    </main>
+
+    <!-- Detail modal -->
+    <div id="modal" class="modal" hidden>
+      <div class="modal-card">
+        <button class="modal-close" id="modal-close" tabindex="0">✕</button>
+        <div class="modal-body" id="modal-body"></div>
+      </div>
+    </div>
+
+    <!-- Toast -->
+    <div id="toast" class="toast" hidden></div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
