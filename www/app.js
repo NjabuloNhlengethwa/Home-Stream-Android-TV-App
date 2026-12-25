@@ -39,12 +39,19 @@ const state = {
   heroItems: [],
   heroIdx: 0,
   heroTimer: null,
-  moviePages: { loaded: 0, total: null, items: [], loading: false, filter: 'all' },
-  tvPages: { loaded: 0, total: null, items: [], loading: false },
+  moviePages: { source: 'latest', loaded: 0, total: null, items: [], loading: false, filter: 'all', ids: [], idsLoaded: false, idsShown: 0 },
+  tvPages: { source: 'latest', loaded: 0, total: null, items: [], loading: false, ids: [], idsLoaded: false, idsShown: 0 },
   latest: { kind: 'movies', page: 0, total: null, items: [], loading: false },
   searchItems: [],
+  searchMoviesPage: 0,
+  searchMoviesTotal: null,
+  searchTvPage: 0,
+  searchTvTotal: null,
+  searchIndexing: false,
   searchLoaded: false,
   searchFilter: 'all',
+  searchShown: 120,
+  searchMatches: [],
   progress: loadJSON('hs_progress', {}),
 };
 
@@ -85,6 +92,7 @@ function getBaseDomain() {
 }
 
 const API_LATEST = (kind, page) => `${DEFAULT_VIDS}/${kind}/latest/page-${page}.json`;
+const API_IDS = (file) => `${DEFAULT_VIDS}/ids/${file}`;
 const API_INFO_MOVIE = (id) => `${DEFAULT_VIDS}/info/movie/${encodeURIComponent(id)}.json`;
 const API_INFO_TV = (id) => `${DEFAULT_VIDS}/info/tv/${encodeURIComponent(id)}.json`;
 const API_INFO_EP = (id, s, e) => `${DEFAULT_VIDS}/info/tv/${encodeURIComponent(id)}/${s}/${e}.json`;
@@ -464,7 +472,7 @@ async function renderHome() {
 
     const moviesList = (movies.result || []).map((x) => ({ ...x, kind: 'movie' }));
     const tvList = (tvshows.result || []).map((x) => ({ ...x, kind: 'tv' }));
-    const epList = (eps.result || []).slice(0, 24).map((x) => ({ ...x, kind: 'episode' }));
+    const epList = (eps.result || []).map((x) => ({ ...x, kind: 'episode' }));
 
     // Featured hero slides (hydrate all 5 posters immediately for snappy showcase)
     state.heroItems = moviesList.slice(0, 5);
@@ -489,10 +497,9 @@ async function renderHome() {
       }
     });
 
-    // Continue Watching
+    // Continue Watching (show all saved items)
     const cw = Object.values(state.progress)
-      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-      .slice(0, 14);
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     const cwCards = cw.map((p) => ({
       kind: p.kind === 'tv' || p.kind === 'episode' ? 'episode' : 'movie',
       imdb_id: p.id,
@@ -509,17 +516,37 @@ async function renderHome() {
 
     rowsEl.innerHTML = '';
     if (cwCards.length) {
-      rowsEl.appendChild(buildRow('Continue Watching', 'Pick up where you left off', cwCards, {
+      rowsEl.appendChild(buildRow('Continue Watching', `${cwCards.length} saved`, cwCards, {
         onCard: (item) => openProgress(item),
         progressMode: true,
       }));
     }
-    rowsEl.appendChild(buildRow('Latest Movies', 'Freshly added movies', moviesList));
-    rowsEl.appendChild(buildRow('Latest TV Shows', 'New & updated series', tvList));
+    rowsEl.appendChild(buildRow(
+      'Latest Movies',
+      movies.pages ? `${(movies.pages * 50).toLocaleString()}+ available` : 'Freshly added movies',
+      moviesList,
+      { seeAll: () => showView('movies') }
+    ));
+    rowsEl.appendChild(buildRow(
+      'Latest TV Shows',
+      tvshows.pages ? `${(tvshows.pages * 50).toLocaleString()}+ available` : 'New & updated series',
+      tvList,
+      { seeAll: () => showView('tv') }
+    ));
     if (epList.length) {
-      rowsEl.appendChild(buildRow('New Episodes', 'Just dropped', epList, {
-        onCard: (item) => openEpisode(item),
-      }));
+      rowsEl.appendChild(buildRow(
+        'New Episodes',
+        eps.pages ? `${(eps.pages * 50).toLocaleString()}+ available` : 'Just dropped',
+        epList,
+        {
+          onCard: (item) => openEpisode(item),
+          seeAll: () => {
+            state.latest = { kind: 'episodes', page: 0, total: null, items: [], loading: false };
+            $('#latest-feed').innerHTML = '';
+            showView('latest');
+          },
+        }
+      ));
     }
     homeLoadedOnce = true;
   } catch (e) {
@@ -645,9 +672,13 @@ function buildRow(title, sub, items, opts = {}) {
         <div class="row-title">${escapeHtml(title)}</div>
         ${sub ? `<div class="row-sub">${escapeHtml(sub)}</div>` : ''}
       </div>
+      ${opts.seeAll ? `<button class="row-more-btn" tabindex="0">See all ${CHEV_SVG}</button>` : ''}
     </div>
     <div class="row-scroll"></div>
   `;
+  if (opts.seeAll) {
+    sec.querySelector('.row-more-btn').onclick = opts.seeAll;
+  }
   const scroll = sec.querySelector('.row-scroll');
   const frag = document.createDocumentFragment();
   items.forEach((item, i) => frag.appendChild(buildCard(item, opts, i)));
@@ -775,43 +806,168 @@ function buildCard(item, opts = {}) {
   return el;
 }
 
-/* ---------- BROWSE (Movies / TV — append-only infinite scroll) ---------- */
+/* ---------- Bulletproof Infinite Loader (IO + scroll fallback + Load More button) ---------- */
+function attachInfiniteLoader(viewEl, sentinel, moreBtn, canLoad, onLoad) {
+  if (sentinel._io) sentinel._io.disconnect();
+  if (viewEl._scrollHandler) {
+    viewEl.removeEventListener('scroll', viewEl._scrollHandler);
+    viewEl._scrollHandler = null;
+  }
+
+  const updateBtn = () => {
+    if (moreBtn) moreBtn.hidden = !canLoad();
+  };
+
+  const trigger = async () => {
+    if (!canLoad()) {
+      updateBtn();
+      return;
+    }
+    await onLoad();
+    updateBtn();
+    // Keep auto-filling if the content still doesn't fill the screen (important on 1080p/4K TV!)
+    if (canLoad() && viewEl.scrollHeight <= viewEl.clientHeight + 240) {
+      setTimeout(() => { if (canLoad()) trigger(); }, 80);
+    }
+  };
+
+  sentinel._io = new IntersectionObserver((entries) => {
+    if (entries[0].isIntersecting) trigger();
+  }, { root: viewEl, rootMargin: '600px' });
+  sentinel._io.observe(sentinel);
+
+  let ticking = false;
+  viewEl._scrollHandler = () => {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => {
+      ticking = false;
+      if (viewEl.scrollHeight - viewEl.scrollTop - viewEl.clientHeight < 700) {
+        trigger();
+      }
+    });
+  };
+  viewEl.addEventListener('scroll', viewEl._scrollHandler, { passive: true });
+
+  if (moreBtn) {
+    moreBtn.onclick = () => trigger();
+  }
+  updateBtn();
+
+  // Immediately check if we need more items to fill a tall screen
+  if (canLoad() && viewEl.scrollHeight <= viewEl.clientHeight + 240) {
+    setTimeout(trigger, 60);
+  }
+}
+
+/* ---------- BROWSE (Movies / TV — Latest pages + Full ID Catalogue) ---------- */
 async function renderBrowse(kind) {
+  const viewEl = kind === 'movies' ? $('#view-movies') : $('#view-tv');
   const grid = kind === 'movies' ? $('#movies-grid') : $('#tv-grid');
   const sentinel = kind === 'movies' ? $('#movies-sentinel') : $('#tv-sentinel');
+  const moreBtn = kind === 'movies' ? $('#movies-more') : $('#tv-more');
   const countEl = kind === 'movies' ? $('#movies-count') : $('#tv-count');
   const bucket = kind === 'movies' ? state.moviePages : state.tvPages;
+  const srcGroup = kind === 'movies' ? '#movies-source .seg' : '#tv-source .seg';
 
+  $$(srcGroup).forEach((b) => b.classList.toggle('active', b.dataset.src === bucket.source));
   if (kind === 'movies') {
-    $$('#movies-filter .seg').forEach((b) => {
-      b.classList.toggle('active', b.dataset.q === bucket.filter);
-    });
+    const filterBar = $('#movies-filter');
+    if (filterBar) filterBar.hidden = bucket.source === 'all';
+    $$('#movies-filter .seg').forEach((b) => b.classList.toggle('active', b.dataset.q === bucket.filter));
+  }
+
+  if (bucket.source === 'all') {
+    if (!bucket.idsLoaded) {
+      grid.innerHTML = `<div class="skel-grid">${'<div class="skeleton"></div>'.repeat(18)}</div>`;
+      countEl.textContent = 'Loading full catalogue…';
+      await loadFullCatalogueIds(kind);
+    } else if (grid.children.length === 0 || grid.querySelector('.skel-grid')) {
+      rebuildBrowseGrid(kind);
+    }
+    updateBrowseCount(kind, countEl);
+
+    attachInfiniteLoader(
+      viewEl,
+      sentinel,
+      moreBtn,
+      () => bucket.idsLoaded && bucket.idsShown < bucket.ids.length && !bucket.loading,
+      async () => {
+        appendFullCatalogueBatch(kind, 60);
+        updateBrowseCount(kind, countEl);
+      }
+    );
+    return;
   }
 
   if (bucket.items.length === 0) {
-    grid.innerHTML = `<div class="skel-grid">${'<div class="skeleton"></div>'.repeat(12)}</div>`;
+    grid.innerHTML = `<div class="skel-grid">${'<div class="skeleton"></div>'.repeat(18)}</div>`;
     await loadBrowsePage(kind, true);
   } else if (grid.children.length === 0 || grid.querySelector('.skel-grid')) {
     rebuildBrowseGrid(kind);
   }
   updateBrowseCount(kind, countEl);
 
-  if (sentinel._io) sentinel._io.disconnect();
-  sentinel._io = new IntersectionObserver(async (entries) => {
-    if (entries[0].isIntersecting && !bucket.loading && (bucket.total === null || bucket.loaded < bucket.total)) {
+  attachInfiniteLoader(
+    viewEl,
+    sentinel,
+    moreBtn,
+    () => !bucket.loading && (bucket.total === null || bucket.loaded < bucket.total),
+    async () => {
       await loadBrowsePage(kind, false);
       updateBrowseCount(kind, countEl);
     }
-  }, { rootMargin: '500px' });
-  sentinel._io.observe(sentinel);
+  );
+}
+
+async function loadFullCatalogueIds(kind) {
+  const bucket = kind === 'movies' ? state.moviePages : state.tvPages;
+  if (bucket.loading) return;
+  bucket.loading = true;
+  const file = kind === 'movies' ? 'movie_imdb.txt' : 'tv_imdb.txt';
+  try {
+    const r = await fetch(API_IDS(file));
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const text = await r.text();
+    bucket.ids = text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    bucket.idsLoaded = true;
+    bucket.idsShown = 0;
+    const grid = kind === 'movies' ? $('#movies-grid') : $('#tv-grid');
+    grid.innerHTML = '';
+    appendFullCatalogueBatch(kind, 60);
+  } catch (e) {
+    toast('Catalogue load failed: ' + e.message);
+  } finally {
+    bucket.loading = false;
+  }
+}
+
+function appendFullCatalogueBatch(kind, count = 60) {
+  const bucket = kind === 'movies' ? state.moviePages : state.tvPages;
+  const grid = kind === 'movies' ? $('#movies-grid') : $('#tv-grid');
+  const slice = bucket.ids.slice(bucket.idsShown, bucket.idsShown + count);
+  if (!slice.length) return;
+  bucket.idsShown += slice.length;
+  const frag = document.createDocumentFragment();
+  const itemKind = kind === 'movies' ? 'movie' : 'tv';
+  slice.forEach((id) => {
+    frag.appendChild(buildCard({ imdb_id: id, title: id, kind: itemKind }));
+  });
+  grid.appendChild(frag);
 }
 
 function updateBrowseCount(kind, countEl) {
   const bucket = kind === 'movies' ? state.moviePages : state.tvPages;
+  if (bucket.source === 'all') {
+    countEl.textContent = bucket.idsLoaded
+      ? `${bucket.idsShown.toLocaleString()} of ${bucket.ids.length.toLocaleString()} total`
+      : 'Loading full catalogue…';
+    return;
+  }
   const shown = kind === 'movies' && bucket.filter !== 'all'
     ? bucket.items.filter((x) => (x.quality || '').toLowerCase() === bucket.filter.toLowerCase()).length
     : bucket.items.length;
-  countEl.textContent = `${shown} loaded${bucket.total ? ` · ${bucket.total * 50}+ total` : ''}`;
+  countEl.textContent = `${shown.toLocaleString()} loaded${bucket.total ? ` · ${(bucket.total * 50).toLocaleString()}+ total` : ''}`;
 }
 
 async function loadBrowsePage(kind, replace) {
@@ -828,15 +984,17 @@ async function loadBrowsePage(kind, replace) {
     const list = (data.result || []).map((x) => ({ ...x, kind: kind === 'movies' ? 'movie' : 'tv' }));
     bucket.items.push(...list);
 
-    if (replace || grid.querySelector('.skel-grid')) {
-      rebuildBrowseGrid(kind);
-    } else {
-      const frag = document.createDocumentFragment();
-      list.forEach((item) => {
-        if (kind === 'movies' && bucket.filter !== 'all' && (item.quality || '').toLowerCase() !== bucket.filter.toLowerCase()) return;
-        frag.appendChild(buildCard(item));
-      });
-      grid.appendChild(frag);
+    if (bucket.source === 'latest') {
+      if (replace || grid.querySelector('.skel-grid')) {
+        rebuildBrowseGrid(kind);
+      } else {
+        const frag = document.createDocumentFragment();
+        list.forEach((item) => {
+          if (kind === 'movies' && bucket.filter !== 'all' && (item.quality || '').toLowerCase() !== bucket.filter.toLowerCase()) return;
+          frag.appendChild(buildCard(item));
+        });
+        grid.appendChild(frag);
+      }
     }
   } catch (e) {
     toast('Load failed: ' + e.message);
@@ -848,10 +1006,16 @@ async function loadBrowsePage(kind, replace) {
 function rebuildBrowseGrid(kind) {
   const grid = kind === 'movies' ? $('#movies-grid') : $('#tv-grid');
   const bucket = kind === 'movies' ? state.moviePages : state.tvPages;
+  grid.innerHTML = '';
+  if (bucket.source === 'all') {
+    const prev = bucket.idsShown;
+    bucket.idsShown = 0;
+    appendFullCatalogueBatch(kind, prev || 60);
+    return;
+  }
   const list = kind === 'movies' && bucket.filter !== 'all'
     ? bucket.items.filter((x) => (x.quality || '').toLowerCase() === bucket.filter.toLowerCase())
     : bucket.items;
-  grid.innerHTML = '';
   const frag = document.createDocumentFragment();
   list.forEach((item) => frag.appendChild(buildCard(item)));
   grid.appendChild(frag);
@@ -860,24 +1024,25 @@ function rebuildBrowseGrid(kind) {
 /* ---------- LATEST FEED (append-only) ---------- */
 async function renderLatest() {
   $$('#latest-tabs .seg').forEach((t) => t.classList.toggle('active', t.dataset.kind === state.latest.kind));
+  const viewEl = $('#view-latest');
   const feed = $('#latest-feed');
   const sentinel = $('#latest-sentinel');
+  const moreBtn = $('#latest-more');
 
   if (state.latest.items.length === 0) {
-    feed.innerHTML = '<div class="skeleton" style="height:76px;margin-bottom:10px"></div>'.repeat(7);
+    feed.innerHTML = '<div class="skeleton" style="height:76px;margin-bottom:10px"></div>'.repeat(8);
     await loadLatestPage(true);
   } else if (feed.children.length === 0) {
     appendLatestRows(state.latest.items, 0);
   }
 
-  if (sentinel._io) sentinel._io.disconnect();
-  sentinel._io = new IntersectionObserver(async (entries) => {
-    if (entries[0].isIntersecting && !state.latest.loading &&
-        (state.latest.total === null || state.latest.page < state.latest.total)) {
-      await loadLatestPage(false);
-    }
-  }, { rootMargin: '500px' });
-  sentinel._io.observe(sentinel);
+  attachInfiniteLoader(
+    viewEl,
+    sentinel,
+    moreBtn,
+    () => !state.latest.loading && (state.latest.total === null || state.latest.page < state.latest.total),
+    async () => { await loadLatestPage(false); }
+  );
 }
 
 async function loadLatestPage(replace) {
@@ -968,64 +1133,142 @@ function appendLatestRows(items, startIdx) {
   feed.appendChild(frag);
 }
 
-/* ---------- SEARCH ---------- */
+/* ---------- SEARCH (All loaded content + progressive full-catalogue indexing) ---------- */
 let searchDebounce = null;
+
+function collectSearchPool() {
+  const map = new Map();
+  const add = (item) => {
+    const id = getItemId(item);
+    const kind = getItemKind(item);
+    if (!id || kind === 'episode') return;
+    const key = `${kind}:${id}`;
+    if (!map.has(key)) map.set(key, item);
+  };
+  state.searchItems.forEach(add);
+  state.moviePages.items.forEach(add);
+  state.tvPages.items.forEach(add);
+  state.latest.items.forEach(add);
+  return Array.from(map.values());
+}
+
+async function indexMoreSearchPages(batchSize = 6) {
+  if (state.searchIndexing) return 0;
+  state.searchIndexing = true;
+  const loadBtn = $('#search-load-more');
+  if (loadBtn) {
+    loadBtn.disabled = true;
+    loadBtn.textContent = 'Loading…';
+  }
+  let added = 0;
+  try {
+    const mStart = state.searchMoviesPage + 1;
+    const tStart = state.searchTvPage + 1;
+    const mPages = [];
+    const tPages = [];
+    for (let i = 0; i < batchSize; i++) {
+      if (state.searchMoviesTotal === null || mStart + i <= state.searchMoviesTotal) mPages.push(mStart + i);
+      if (state.searchTvTotal === null || tStart + i <= state.searchTvTotal) tPages.push(tStart + i);
+    }
+
+    const [mRes, tRes] = await Promise.all([
+      Promise.all(mPages.map((p) => fetchJSON(API_LATEST('movies', p)).catch(() => null))),
+      Promise.all(tPages.map((p) => fetchJSON(API_LATEST('tvshows', p)).catch(() => null))),
+    ]);
+
+    mRes.forEach((data, idx) => {
+      if (!data) return;
+      if (data.pages) state.searchMoviesTotal = data.pages;
+      state.searchMoviesPage = Math.max(state.searchMoviesPage, mPages[idx]);
+      (data.result || []).forEach((x) => {
+        state.searchItems.push({ ...x, kind: 'movie' });
+        added++;
+      });
+    });
+
+    tRes.forEach((data, idx) => {
+      if (!data) return;
+      if (data.pages) state.searchTvTotal = data.pages;
+      state.searchTvPage = Math.max(state.searchTvPage, tPages[idx]);
+      (data.result || []).forEach((x) => {
+        state.searchItems.push({ ...x, kind: 'tv' });
+        added++;
+      });
+    });
+    state.searchLoaded = true;
+  } finally {
+    state.searchIndexing = false;
+    if (loadBtn) {
+      loadBtn.disabled = false;
+      const moreAvail = (state.searchMoviesTotal === null || state.searchMoviesPage < state.searchMoviesTotal) ||
+                        (state.searchTvTotal === null || state.searchTvPage < state.searchTvTotal);
+      loadBtn.hidden = !moreAvail;
+      loadBtn.textContent = 'Load 10 more pages';
+    }
+  }
+  return added;
+}
+
+function renderSearchMatchBatch(append = false) {
+  const results = $('#search-results');
+  const moreResBtn = $('#search-more-results');
+  if (!append) results.innerHTML = '';
+  const start = append ? results.children.length : 0;
+  const end = Math.min(state.searchMatches.length, state.searchShown);
+  const frag = document.createDocumentFragment();
+  for (let i = start; i < end; i++) {
+    frag.appendChild(buildCard(state.searchMatches[i]));
+  }
+  results.appendChild(frag);
+  if (moreResBtn) {
+    moreResBtn.hidden = end >= state.searchMatches.length;
+    if (!moreResBtn.hidden) {
+      moreResBtn.textContent = `Show more (${(state.searchMatches.length - end).toLocaleString()} remaining)`;
+    }
+  }
+}
+
 async function renderSearch() {
   const input = $('#search-input');
   const clearBtn = $('#search-clear');
   const results = $('#search-results');
   const empty = $('#search-empty');
   const status = $('#search-status');
+  const loadBtn = $('#search-load-more');
+  const moreResBtn = $('#search-more-results');
 
   $$('#search-filter .seg').forEach((b) => {
     b.classList.toggle('active', b.dataset.kind === state.searchFilter);
   });
 
   if (!state.searchLoaded) {
-    status.textContent = 'Indexing latest titles…';
-    results.innerHTML = `<div class="skel-grid">${'<div class="skeleton"></div>'.repeat(8)}</div>`;
-    try {
-      const pages = [1, 2, 3];
-      const [m, t] = await Promise.all([
-        Promise.all(pages.map((p) => fetchJSON(API_LATEST('movies', p)).catch(() => ({ result: [] })))),
-        Promise.all(pages.map((p) => fetchJSON(API_LATEST('tvshows', p)).catch(() => ({ result: [] })))),
-      ]);
-      state.searchItems = [
-        ...m.flatMap((p) => (p.result || []).map((x) => ({ ...x, kind: 'movie' }))),
-        ...t.flatMap((p) => (p.result || []).map((x) => ({ ...x, kind: 'tv' }))),
-      ];
-      state.searchLoaded = true;
-    } catch (e) {
-      status.textContent = `Search index failed: ${e.message}`;
-      results.innerHTML = '';
-      return;
-    }
+    status.textContent = 'Indexing VidSrc catalogue…';
+    results.innerHTML = `<div class="skel-grid">${'<div class="skeleton"></div>'.repeat(12)}</div>`;
+    await indexMoreSearchPages(6);
   }
 
   const runSearch = async () => {
     const q = input.value.trim();
     clearBtn.hidden = !q;
+    state.searchShown = 120;
+
+    const pool = collectSearchPool();
+    const filteredPool = pool.filter((x) => state.searchFilter === 'all' || x.kind === state.searchFilter);
 
     if (!q) {
-      const preview = state.searchItems
-        .filter((x) => state.searchFilter === 'all' || x.kind === state.searchFilter)
-        .slice(0, 18);
-      status.textContent = `Browsing recent index (${state.searchItems.length} titles). Type a title or paste any IMDB / TMDB ID.`;
-      results.innerHTML = '';
-      const frag = document.createDocumentFragment();
-      preview.forEach((it) => frag.appendChild(buildCard(it)));
-      results.appendChild(frag);
+      state.searchMatches = filteredPool;
+      status.textContent = `${filteredPool.length.toLocaleString()} searchable titles loaded (Movies p.${state.searchMoviesPage}${state.searchMoviesTotal ? `/${state.searchMoviesTotal}` : ''} · TV p.${state.searchTvPage}${state.searchTvTotal ? `/${state.searchTvTotal}` : ''}). Paste any IMDB / TMDB ID to look up anything.`;
+      renderSearchMatchBatch(false);
       empty.hidden = true;
       return;
     }
 
     const lower = q.toLowerCase();
-    const localHits = state.searchItems.filter((x) => {
-      if (state.searchFilter !== 'all' && x.kind !== state.searchFilter) return false;
-      return String(x.title || '').toLowerCase().includes(lower) ||
-             String(x.imdb_id || '').toLowerCase() === lower ||
-             String(x.tmdb_id || '') === lower;
-    }).slice(0, 60);
+    const localHits = filteredPool.filter((x) =>
+      String(x.title || x.cleanTitle || '').toLowerCase().includes(lower) ||
+      String(x.imdb_id || '').toLowerCase() === lower ||
+      String(x.tmdb_id || '') === lower
+    );
 
     // Direct API lookup if query looks like an IMDB or TMDB ID
     const isImdb = /^tt\d{5,}$/i.test(q);
@@ -1043,20 +1286,36 @@ async function renderSearch() {
     }
 
     const seen = new Set();
-    const combined = [...directHits, ...localHits].filter((x) => {
+    state.searchMatches = [...directHits, ...localHits].filter((x) => {
       const k = `${getItemKind(x)}:${getItemId(x)}`;
       if (seen.has(k)) return false;
       seen.add(k);
       return true;
     });
 
-    results.innerHTML = '';
-    const frag = document.createDocumentFragment();
-    combined.forEach((item) => frag.appendChild(buildCard(item)));
-    results.appendChild(frag);
-    empty.hidden = combined.length > 0;
-    status.textContent = combined.length ? `${combined.length} result${combined.length === 1 ? '' : 's'} for “${q}”` : '';
+    renderSearchMatchBatch(false);
+    empty.hidden = state.searchMatches.length > 0;
+    status.textContent = state.searchMatches.length
+      ? `${state.searchMatches.length.toLocaleString()} result${state.searchMatches.length === 1 ? '' : 's'} for “${q}” across ${filteredPool.length.toLocaleString()} loaded titles`
+      : `0 matches in ${filteredPool.length.toLocaleString()} loaded titles — click “Load 10 more pages” or paste an IMDB/TMDB ID.`;
   };
+
+  if (loadBtn) {
+    loadBtn.hidden = !(
+      (state.searchMoviesTotal === null || state.searchMoviesPage < state.searchMoviesTotal) ||
+      (state.searchTvTotal === null || state.searchTvPage < state.searchTvTotal)
+    );
+    loadBtn.onclick = async () => {
+      await indexMoreSearchPages(10);
+      await runSearch();
+    };
+  }
+  if (moreResBtn) {
+    moreResBtn.onclick = () => {
+      state.searchShown += 120;
+      renderSearchMatchBatch(true);
+    };
+  }
 
   input.oninput = () => {
     clearTimeout(searchDebounce);
@@ -1715,6 +1974,24 @@ function boot() {
   $$('.rail-item').forEach((r) => {
     r.onclick = () => showView(r.dataset.view);
     r.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); r.click(); } };
+  });
+
+  // Movies source toggle (Latest vs Full Catalogue IDs)
+  $$('#movies-source .seg').forEach((b) => {
+    b.onclick = () => {
+      state.moviePages.source = b.dataset.src;
+      $('#movies-grid').innerHTML = '';
+      renderBrowse('movies');
+    };
+  });
+
+  // TV source toggle (Latest vs Full Catalogue IDs)
+  $$('#tv-source .seg').forEach((b) => {
+    b.onclick = () => {
+      state.tvPages.source = b.dataset.src;
+      $('#tv-grid').innerHTML = '';
+      renderBrowse('tv');
+    };
   });
 
   // Movies quality filter

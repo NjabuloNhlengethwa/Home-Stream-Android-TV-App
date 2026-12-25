@@ -161,6 +161,10 @@
             <h2>Movies</h2>
           </div>
           <div class="view-head-right">
+            <div class="segmented glass-panel" id="movies-source">
+              <button class="seg active" data-src="latest" tabindex="0">Latest</button>
+              <button class="seg" data-src="all" tabindex="0">Full Catalogue</button>
+            </div>
             <div class="segmented glass-panel" id="movies-filter">
               <button class="seg active" data-q="all" tabindex="0">All</button>
               <button class="seg" data-q="1080p" tabindex="0">1080p</button>
@@ -170,6 +174,9 @@
           </div>
         </header>
         <div id="movies-grid" class="grid"></div>
+        <div class="load-more-wrap">
+          <button class="btn btn-glass" id="movies-more" tabindex="0" hidden>Load more movies</button>
+        </div>
         <div id="movies-sentinel" class="sentinel"></div>
       </section>
 
@@ -181,10 +188,17 @@
             <h2>TV Shows</h2>
           </div>
           <div class="view-head-right">
+            <div class="segmented glass-panel" id="tv-source">
+              <button class="seg active" data-src="latest" tabindex="0">Latest</button>
+              <button class="seg" data-src="all" tabindex="0">Full Catalogue</button>
+            </div>
             <span class="count-pill" id="tv-count"></span>
           </div>
         </header>
         <div id="tv-grid" class="grid"></div>
+        <div class="load-more-wrap">
+          <button class="btn btn-glass" id="tv-more" tabindex="0" hidden>Load more shows</button>
+        </div>
         <div id="tv-sentinel" class="sentinel"></div>
       </section>
 
@@ -202,6 +216,9 @@
           </div>
         </header>
         <div id="latest-feed" class="feed"></div>
+        <div class="load-more-wrap">
+          <button class="btn btn-glass" id="latest-more" tabindex="0" hidden>Load more</button>
+        </div>
         <div id="latest-sentinel" class="sentinel"></div>
       </section>
 
@@ -237,8 +254,14 @@
             <span>Open by ID</span>
           </button>
         </div>
-        <p class="search-status" id="search-status"></p>
+        <div class="search-status-row">
+          <p class="search-status" id="search-status"></p>
+          <button class="btn btn-glass btn-sm" id="search-load-more" tabindex="0" hidden>Load more pages</button>
+        </div>
         <div id="search-results" class="grid"></div>
+        <div class="load-more-wrap">
+          <button class="btn btn-glass" id="search-more-results" tabindex="0" hidden>Show more results</button>
+        </div>
         <div id="search-empty" class="empty glass-panel" hidden>
           <p class="empty-title">No matching titles</p>
           <p class="empty-sub">Try another keyword, or open directly with an IMDB (tt…) or TMDB ID.</p>
